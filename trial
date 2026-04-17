@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ghibli Duet: AI Strings</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root { --accent: #ffd1dc; --panel-bg: rgba(15, 15, 25, 0.9); }
+        body { margin: 0; overflow: hidden; background: #0a0a0c; font-family: 'Segoe UI', sans-serif; display: flex; color: #e0e0e0; }
+        
+        #stage { position: relative; flex-grow: 1; height: 100vh; cursor: none; }
+        video { position: absolute; width: 100%; height: 100%; object-fit: cover; opacity: 0.3; transform: scaleX(-1); }
+        canvas { position: absolute; width: 100%; height: 100%; z-index: 2; transform: scaleX(-1); }
+
+        #sidebar {
+            width: 340px; background: var(--panel-bg); padding: 25px; border-left: 1px solid #333;
+            display: flex; flex-direction: column; gap: 18px; box-shadow: -10px 0 30px rgba(0,0,0,0.5); overflow-y: auto;
+        }
+
+        .setting { display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid #222; padding-bottom: 15px; }
+        h2 { font-weight: 300; margin: 0 0 10px 0; color: var(--accent); letter-spacing: 2px; }
+        label { font-size: 0.85rem; text-transform: uppercase; color: #888; }
+        
+        select, input[type="range"] { width: 100%; background: #222; color: white; border: 1px solid #444; padding: 5px; border-radius: 4px; }
+        .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+        #status-text { font-size: 0.8rem; }
+    </style>
+</head>
+<body>
+
+    <div id="stage">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <div id="sidebar">
+        <h2>DUET STRINGS</h2>
+        <div id="status-container"><span class="status-dot" id="dot" style="background: red;"></span> <span id="status-text">Starting Camera...</span></div>
+        
+        <div class="setting">
+            <label>Instrument Sound</label>
+            <select id="instrument">
+                <option value="harp">Celestial Harp</option>
+                <option value="bells">Forest Bells</option>
+                <option value="piano">Spirited Piano</option>
+                <option value="flute">Wooden Flute</option>
+                <option value="kalimba">Soft Kalimba</option>
+                <option value="cello">Deep Cello (Synth)</option>
+                <option value="marimba">Raindrop Marimba</option>
+                <option value="choir">Whimsical Choir</option>
+                <option value="pulse">Ancient Pulse</option>
+                <option value="glockenspiel">Starlight Glockenspiel</option>
+            </select>
+        </div>
+
+        <div class="setting">
+            <label>String Density: <span id="sCountText">10</span></label>
+            <input type="range" id="stringCount" min="4" max="25" value="10">
+        </div>
+
+        <div class="setting">
+            <label>String Tension (Vibration)</label>
+            <input type="range" id="tension" min="1" max="10" value="5">
+        </div>
+
+        <div class="setting">
+            <label>Glow Color</label>
+            <input type="color" id="color" value="#ffd1dc">
+        </div>
+
+        <div style="margin-top:auto; font-size: 0.75rem; color: #666; line-height: 1.4;">
+            <b>DUET MODE:</b> Hand tracking supports up to 4 hands. Both players should face the camera. 
+            The instrument uses a <b>Japanese Pentatonic Scale</b> to ensure you always play in harmony.
+        </div>
+    </div>
+
+<script>
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    let strings = [];
+    let handsPresence = []; // Array to store multiple hand positions
+
+    const config = {
+        count: 10,
+        color: '#ffd1dc',
+        tension: 0.15,
+        inst: 'harp'
+    };
+
+    const INSTRUMENTS = {
+        harp: { type: 'sine', attack: 0.01, decay: 1.5, sustain: 0.01, release: 1.5 },
+        bells: { type: 'triangle', attack: 0.005, decay: 0.8, sustain: 0, release: 0.8 },
+        piano: { type: 'sine', attack: 0.02, decay: 0.5, sustain: 0.1, release: 0.5 },
+        flute: { type: 'triangle', attack: 0.2, decay: 0.3, sustain: 0.4, release: 0.3 },
+        kalimba: { type: 'square', attack: 0.005, decay: 0.4, sustain: 0, release: 0.4 },
+        cello: { type: 'sawtooth', attack: 0.3, decay: 0.5, sustain: 0.6, release: 0.5 },
+        marimba: { type: 'sine', attack: 0.01, decay: 0.3, sustain: 0, release: 0.3 },
+        choir: { type: 'sine', attack: 0.5, decay: 1.0, sustain: 0.5, release: 1.0 },
+        pulse: { type: 'square', attack: 0.05, decay: 0.1, sustain: 0.1, release: 0.1 },
+        glockenspiel: { type: 'sine', attack: 0.005, decay: 2.0, sustain: 0, release: 2.0 }
+    };
+
+    class StringLine {
+        constructor(x) {
+            this.baseX = x;
+            this.points = [];
+            this.segments = 12;
+            for(let i = 0; i <= this.segments; i++) {
+                this.points.push({ x: x, y: (canvas.height / this.segments) * i, vx: 0 });
+            }
+        }
+
+        update(detectedHands) {
+            for(let i = 1; i < this.segments; i++) {
+                let p = this.points[i];
+                let pull = (this.baseX - p.x) * config.tension;
+                let neighbors = ((this.points[i-1].x - p.x) + (this.points[i+1].x - p.x)) * 0.1;
+                
+                p.vx += pull + neighbors;
+                p.vx *= 0.88; 
+                p.x += p.vx;
+
+                detectedHands.forEach(hand => {
+                    let crossed = (hand.px < this.baseX && hand.x >= this.baseX) || (hand.px > this.baseX && hand.x <= this.baseX);
+                    let inY = Math.abs(hand.y - p.y) < (canvas.height / this.segments);
+                    if (crossed && inY) {
+                        p.vx = (hand.x - hand.px) * 3;
+                        this.playNote(this.baseX);
+                    }
+                });
+            }
+        }
+
+        playNote(x) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const settings = INSTRUMENTS[config.inst];
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            
+            // Ghibli scale (Yo Scale)
+            const scale = [261.63, 293.66, 349.23, 392.00, 440.00, 523.25, 587.33, 698.46];
+            const note = scale[Math.floor((x / canvas.width) * scale.length)] || 440;
+
+            osc.type = settings.type;
+            osc.frequency.setValueAtTime(note, audioCtx.currentTime);
+            
+            gain.gain.setValueAtTime(0, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0.3, audioCtx.currentTime + settings.attack);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + settings.attack + settings.decay + settings.release);
+
+            osc.connect(gain).connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 3);
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.strokeStyle = config.color;
+            ctx.lineWidth = 2;
+            ctx.shadowBlur = 8;
+            ctx.shadowColor = config.color;
+            ctx.moveTo(this.points[0].x, this.points[0].y);
+            for(let i = 1; i < this.segments; i++) {
+                let xc = (this.points[i].x + this.points[i+1].x) / 2;
+                let yc = (this.points[i].y + this.points[i+1].y) / 2;
+                ctx.quadraticCurveTo(this.points[i].x, this.points[i].y, xc, yc);
+            }
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    function init() {
+        canvas.width = window.innerWidth - 340;
+        canvas.height = window.innerHeight;
+        strings = [];
+        let step = canvas.width / (config.count + 1);
+        for(let i = 1; i <= config.count; i++) strings.push(new StringLine(i * step));
+    }
+
+    const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 4, modelComplexity: 1, minDetectionConfidence: 0.5 });
+
+    hands.onResults(results => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        let currentHandData = [];
+
+        if (results.multiHandLandmarks) {
+            document.getElementById('dot').style.background = "#00ff00";
+            document.getElementById('status-text').innerText = `${results.multiHandLandmarks.length} Hands Active`;
+
+            results.multiHandLandmarks.forEach((landmark, index) => {
+                const tip = landmark[8]; // Index finger tip
+                const x = tip.x * canvas.width;
+                const y = tip.y * canvas.height;
+                
+                // Track historical position for plucking velocity
+                if(!handsPresence[index]) handsPresence[index] = { x, y, px: x, py: y };
+                
+                currentHandData.push({
+                    x: x, y: y,
+                    px: handsPresence[index].x,
+                    py: handsPresence[index].y
+                });
+
+                handsPresence[index] = { x, y, px: x, py: y };
+
+                // Visual cue for fingers
+                ctx.fillStyle = "white";
+                ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI*2); ctx.fill();
+            });
+        }
+
+        strings.forEach(s => { s.update(currentHandData); s.draw(); });
+    });
+
+    const camera = new Camera(video, {
+        onFrame: async () => { await hands.send({image: video}); },
+        width: 1280, height: 720
+    });
+    camera.start();
+
+    // UI Listeners
+    document.getElementById('instrument').onchange = (e) => config.inst = e.target.value;
+    document.getElementById('stringCount').oninput = (e) => { 
+        config.count = parseInt(e.target.value); 
+        document.getElementById('sCountText').innerText = config.count;
+        init(); 
+    };
+    document.getElementById('tension').oninput = (e) => config.tension = e.target.value / 40;
+    document.getElementById('color').oninput = (e) => config.color = e.target.value;
+    window.addEventListener('resize', init);
+    
+    setTimeout(init, 1000);
+</script>
+</body>
+</html>
